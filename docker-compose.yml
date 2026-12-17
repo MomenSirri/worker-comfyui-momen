@@ -1,6 +1,6 @@
 services:
   comfyui-worker:
-    image: momensirribrick/flux2-klein9b:v04
+    image: momensirribrick/flux2-klein9b:v05
     pull_policy: never
     env_file:
       - .env

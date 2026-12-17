@@ -1,6 +1,11 @@
+# syntax=docker/dockerfile:1
+
 # Build argument for base image selection
 ARG BASE_IMAGE=nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04
 ARG ENHANCE_CORE_IMAGE=final-enhance-core
+ARG SEEDVR_SUPPORT_IMAGE=final
+ARG SEEDVR_MODELS_IMAGE=final-seedvr-models
+ARG SEEDVR_RUNTIME_IMAGE=final-seedvr
 
 # Stage 1: Base image with common dependencies
 FROM ${BASE_IMAGE} AS base
@@ -241,29 +246,22 @@ RUN if [ "$MODEL_TYPE" = "z-image-turbo" ]; then \
       wget -q -O models/model_patches/Z-Image-Turbo-Fun-Controlnet-Union.safetensors https://huggingface.co/alibaba-pai/Z-Image-Turbo-Fun-Controlnet-Union/resolve/main/Z-Image-Turbo-Fun-Controlnet-Union.safetensors; \
     fi
 
-RUN if [ "$MODEL_TYPE" = "seedvr" ]; then \
-  # Flux text encoders (clip_l + t5xxl scaled)
+# SeedVR support files. The primary mixed-block model is copied only in the
+# final-seedvr stage below.
+RUN --mount=type=secret,id=huggingface_access_token \
+  if [ "$MODEL_TYPE" = "seedvr" ]; then \
+  HUGGINGFACE_TOKEN="$(cat /run/secrets/huggingface_access_token)" && \
   wget -q -O models/text_encoders/clip_l.safetensors \
     "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors" && \
   wget -q -O models/text_encoders/t5xxl_fp8_e4m3fn_scaled.safetensors \
     "https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp8_e4m3fn_scaled.safetensors" && \
-
-  # Flux VAE (GATED repo -> needs HF token with access)
-  wget -q --header="Authorization: Bearer ${HUGGINGFACE_ACCESS_TOKEN}" \
+  wget -q --header="Authorization: Bearer ${HUGGINGFACE_TOKEN}" \
     -O models/vae/ae.safetensors \
     "https://huggingface.co/black-forest-labs/FLUX.1-schnell/resolve/main/ae.safetensors" && \
-
-  # SeedVR2 models (saved to ComfyUI/models/SEEDVR2 as per project docs)
   wget -q -O models/SEEDVR2/ema_vae_fp16.safetensors \
     "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/ema_vae_fp16.safetensors" && \
-  wget -q -O models/SEEDVR2/seedvr2_ema_7b_sharp_fp8_e4m3fn.safetensors \
-    "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/seedvr2_ema_7b_sharp_fp8_e4m3fn.safetensors" && \
-
-  # Upscaler model (goes in models/upscale_models)
   wget -q -O models/upscale_models/4xNomos8kDAT.pth \
     "https://huggingface.co/uwg/upscaler/resolve/main/ESRGAN/4xNomos8kDAT.pth" && \
-
-  # Fluxmania SVDQ fp4 (explicitly recommended for Blackwell/RTX 50-series)
   wget -q -O models/diffusion_models/svdq-fp4_r32-fluxmania-legacy.safetensors \
     "https://huggingface.co/spooknik/Fluxmania-SVDQ/resolve/main/svdq-fp4_r32-fluxmania-legacy.safetensors" ; \
 fi
@@ -382,6 +380,7 @@ COPY ./models/loras/realistic.safetensors /comfyui/models/loras/
 COPY ./models/loras/FLUX.2-klein-base-9B_LoRa_by-AI_Characters_STYLE_SmartphoneSnapshotPhotoReality_v13.safetensors /comfyui/models/loras/
 COPY ./models/loras/Klein_9B_bvfinish_v01.safetensors /comfyui/models/loras/
 COPY ./models/loras/klein_archenhanced_refine_v11.safetensors /comfyui/models/loras/
+COPY ./models/loras/sk2real_flux2_klein_9b_v10.safetensors /comfyui/models/loras/
 
 
 # Need curl for GitHub API (base image installs wget but not curl)
@@ -395,6 +394,17 @@ RUN comfy-node-install \
   comfyui-depthanythingv2 \
   ComfyUI-QwenVL \
   comfyui-custom-scripts
+
+# Essentials pinned
+ARG ESSENTIALS_COMMIT=9d9f4bedfc9f0321c19faf71855e228c93bd0dc9
+RUN rm -rf /comfyui/custom_nodes/ComfyUI_essentials \
+ && mkdir -p /comfyui/custom_nodes/ComfyUI_essentials \
+ && git init /comfyui/custom_nodes/ComfyUI_essentials \
+ && cd /comfyui/custom_nodes/ComfyUI_essentials \
+ && git remote add origin https://github.com/cubiq/ComfyUI_essentials \
+ && git fetch --depth 1 origin ${ESSENTIALS_COMMIT} \
+ && git checkout FETCH_HEAD \
+ && if [ -f requirements.txt ]; then /opt/venv/bin/python -m pip install --no-cache-dir -r requirements.txt; fi
 
 
 # ---------- llama-cpp-python (Vision / Qwen-VL GGUF) ----------
@@ -734,31 +744,72 @@ CMD ["/start.sh"]
 
 
  # --- NEW: seedvr image variant ---
-FROM final AS final-seedvr
+FROM ${SEEDVR_SUPPORT_IMAGE} AS final-seedvr-models
+
+# This mixed-block SeedVR2 model is supplied from the local build context rather
+# than downloaded. Keeping the COPY in this stage prevents other image variants
+# from inheriting the 8+ GB model layer.
+COPY ./models/SEEDVR2/seedvr2_ema_7b_sharp_fp8_e4m3fn_mixed_block35_fp16.safetensors \
+  /comfyui/models/SEEDVR2/seedvr2_ema_7b_sharp_fp8_e4m3fn_mixed_block35_fp16.safetensors
+RUN test -s /comfyui/models/SEEDVR2/seedvr2_ema_7b_sharp_fp8_e4m3fn_mixed_block35_fp16.safetensors \
+ && test ! -e /comfyui/models/SEEDVR2/seedvr2_ema_7b_sharp_fp8_e4m3fn.safetensors
+
+FROM ${SEEDVR_MODELS_IMAGE} AS final-seedvr
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
+# comfy-cli installs ComfyUI into a workspace venv, while /start.sh runs the
+# interpreter from /opt/venv. Mirror all ComfyUI core requirements into the
+# actual runtime environment before custom-node dependencies are installed.
+RUN /opt/venv/bin/python -m pip install --no-cache-dir -r /comfyui/requirements.txt
+
 # Install nodes via comfy-cli (registry)
 RUN comfy-node-install \
   seedvr2_videoupscaler \
   rgthree-comfy \
-  comfyui-custom-scripts \
   ComfyUI-DyPE \
   comfyui_ultimatesdupscale
 
+# comfy-cli installs registry-node dependencies into /comfyui/.venv, while the
+# container entrypoint runs /opt/venv/bin/python. Mirror SeedVR2's requirements
+# into the runtime environment so the node can actually import at startup.
+RUN /opt/venv/bin/python -m pip install --no-cache-dir \
+      -r /comfyui/custom_nodes/seedvr2_videoupscaler/requirements.txt \
+ && /opt/venv/bin/python -c "import gguf, omegaconf, rotary_embedding_torch; print('SeedVR2 runtime dependencies OK')"
+
+# Install Custom Scripts from a retrying GitHub archive download.
+RUN set -eux; \
+  rm -rf /comfyui/custom_nodes/ComfyUI-Custom-Scripts; \
+  mkdir -p /comfyui/custom_nodes/ComfyUI-Custom-Scripts; \
+  curl -fL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 30 \
+    https://github.com/pythongosssss/ComfyUI-Custom-Scripts/archive/refs/heads/main.tar.gz \
+    -o /tmp/comfyui-custom-scripts.tar.gz; \
+  tar -xzf /tmp/comfyui-custom-scripts.tar.gz -C /comfyui/custom_nodes/ComfyUI-Custom-Scripts --strip-components=1; \
+  rm -f /tmp/comfyui-custom-scripts.tar.gz; \
+  if [ -f /comfyui/custom_nodes/ComfyUI-Custom-Scripts/requirements.txt ]; then \
+    /opt/venv/bin/python -m pip install --no-cache-dir -r /comfyui/custom_nodes/ComfyUI-Custom-Scripts/requirements.txt; \
+  fi
+
 # ComfyUI-nunchaku plugin pinned
-RUN rm -rf /comfyui/custom_nodes/ComfyUI-nunchaku && \
-    git clone --depth 1 --branch v1.2.1 https://github.com/nunchaku-ai/ComfyUI-nunchaku /comfyui/custom_nodes/ComfyUI-nunchaku && \
+RUN set -eux; \
+    rm -rf /comfyui/custom_nodes/ComfyUI-nunchaku; \
+    mkdir -p /comfyui/custom_nodes/ComfyUI-nunchaku; \
+    curl -fL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 30 \
+      https://github.com/nunchaku-ai/ComfyUI-nunchaku/archive/refs/tags/v1.2.1.tar.gz \
+      -o /tmp/comfyui-nunchaku.tar.gz; \
+    tar -xzf /tmp/comfyui-nunchaku.tar.gz -C /comfyui/custom_nodes/ComfyUI-nunchaku --strip-components=1; \
+    rm -f /tmp/comfyui-nunchaku.tar.gz; \
     /opt/venv/bin/python -m pip install --no-cache-dir -r /comfyui/custom_nodes/ComfyUI-nunchaku/requirements.txt
 
 # Offline versions file (prevents "minimal mode" warning)
-RUN curl -fsSL https://nunchaku.tech/cdn/nunchaku_versions.json \
+RUN curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 30 \
+  https://nunchaku.tech/cdn/nunchaku_versions.json \
   -o /comfyui/custom_nodes/ComfyUI-nunchaku/nunchaku_versions.json
 
 # --- Nunchaku backend (THIS is what provides `import nunchaku`) ---
-# Must match: cu12.8 + torch2.10 + cp312
+# The wheel must match the selected CUDA, PyTorch, and Python versions.
 ARG NUNCHAKU_WHEEL_URL=https://github.com/nunchaku-ai/nunchaku/releases/download/v1.2.1/nunchaku-1.2.1+cu12.8torch2.10-cp312-cp312-linux_x86_64.whl
 RUN /opt/venv/bin/python -m pip install --no-cache-dir ${NUNCHAKU_WHEEL_URL} && \
     /opt/venv/bin/python -c "import nunchaku, importlib.metadata as m; print('nunchaku OK:', m.version('nunchaku'))"
@@ -767,31 +818,42 @@ RUN /opt/venv/bin/python -m pip install --no-cache-dir ${NUNCHAKU_WHEEL_URL} && 
 ARG ESSENTIALS_COMMIT=9d9f4bedfc9f0321c19faf71855e228c93bd0dc9
 RUN rm -rf /comfyui/custom_nodes/ComfyUI_essentials \
  && mkdir -p /comfyui/custom_nodes/ComfyUI_essentials \
- && git init /comfyui/custom_nodes/ComfyUI_essentials \
+ && curl -fL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 30 \
+      https://github.com/cubiq/ComfyUI_essentials/archive/${ESSENTIALS_COMMIT}.tar.gz \
+      -o /tmp/comfyui-essentials.tar.gz \
+ && tar -xzf /tmp/comfyui-essentials.tar.gz -C /comfyui/custom_nodes/ComfyUI_essentials --strip-components=1 \
+ && rm -f /tmp/comfyui-essentials.tar.gz \
  && cd /comfyui/custom_nodes/ComfyUI_essentials \
- && git remote add origin https://github.com/cubiq/ComfyUI_essentials \
- && git fetch --depth 1 origin ${ESSENTIALS_COMMIT} \
- && git checkout FETCH_HEAD \
  && if [ -f requirements.txt ]; then /opt/venv/bin/python -m pip install --no-cache-dir -r requirements.txt; fi
 
 # KJNodes (from snapshot) - installed via git clone pattern (same style as post-processing node)
 ARG KJNODES_COMMIT=main
 RUN rm -rf /comfyui/custom_nodes/ComfyUI-KJNodes \
- && git clone https://github.com/kijai/ComfyUI-KJNodes.git /comfyui/custom_nodes/ComfyUI-KJNodes \
+ && mkdir -p /comfyui/custom_nodes/ComfyUI-KJNodes \
+ && curl -fL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 30 \
+      https://github.com/kijai/ComfyUI-KJNodes/archive/${KJNODES_COMMIT}.tar.gz \
+      -o /tmp/comfyui-kjnodes.tar.gz \
+ && tar -xzf /tmp/comfyui-kjnodes.tar.gz -C /comfyui/custom_nodes/ComfyUI-KJNodes --strip-components=1 \
+ && rm -f /tmp/comfyui-kjnodes.tar.gz \
  && cd /comfyui/custom_nodes/ComfyUI-KJNodes \
- && if [ "${KJNODES_COMMIT}" != "main" ]; then git checkout ${KJNODES_COMMIT}; fi \
  && if [ -f requirements.txt ]; then /opt/venv/bin/python -m pip install --no-cache-dir -r requirements.txt; fi
 
 # WAS pinned
 ARG WAS_COMMIT=ea935d1044ae5a26efa54ebeb18fe9020af49a45
 RUN rm -rf /comfyui/custom_nodes/was-node-suite-comfyui \
  && mkdir -p /comfyui/custom_nodes/was-node-suite-comfyui \
- && git init /comfyui/custom_nodes/was-node-suite-comfyui \
+ && curl -fL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 30 \
+      https://github.com/WASasquatch/was-node-suite-comfyui/archive/${WAS_COMMIT}.tar.gz \
+      -o /tmp/was-node-suite.tar.gz \
+ && tar -xzf /tmp/was-node-suite.tar.gz -C /comfyui/custom_nodes/was-node-suite-comfyui --strip-components=1 \
+ && rm -f /tmp/was-node-suite.tar.gz \
  && cd /comfyui/custom_nodes/was-node-suite-comfyui \
- && git remote add origin https://github.com/WASasquatch/was-node-suite-comfyui.git \
- && git fetch --depth 1 origin ${WAS_COMMIT} \
- && git checkout FETCH_HEAD \
  && if [ -f requirements.txt ]; then /opt/venv/bin/python -m pip install --no-cache-dir -r requirements.txt; fi
+
+# ComfyUI's asset database imports SQLAlchemy during startup. Install it
+# explicitly and fail the image build if the core CUDA/runtime imports regress.
+RUN /opt/venv/bin/python -m pip install --no-cache-dir "SQLAlchemy>=2.0,<3" \
+ && /opt/venv/bin/python -c "import importlib.metadata as m; import sqlalchemy, nunchaku, torch; print('runtime dependencies OK:', 'SQLAlchemy', m.version('SQLAlchemy'), 'nunchaku', m.version('nunchaku'), 'torch', torch.__version__, 'CUDA', torch.version.cuda)"
 
 # Add runtime worker entrypoint files as the last layer for fast handler-only rebuilds
 COPY --from=runtime-files /start.sh /network_volume.py /handler.py /test_input.json /
@@ -799,6 +861,56 @@ RUN chmod +x /start.sh
 CMD ["/start.sh"]
 
 
+
+
+# --- SeedVR + FLUX.2/Qwen-VL workflow variant ---
+FROM ${SEEDVR_RUNTIME_IMAGE} AS final-seedvr-qwenvl
+
+# Bundle the exact active workflow assets supplied in the local build context.
+# --link keeps these large model layers independent from runtime-only rebuilds.
+COPY --link ./models/diffusion_models/flux-2-klein-9b-fp8.safetensors \
+  /comfyui/models/diffusion_models/flux-2-klein-9b-fp8.safetensors
+COPY --link ./models/text_encoders/qwen_3_8b_fp8mixed.safetensors \
+  /comfyui/models/text_encoders/qwen_3_8b_fp8mixed.safetensors
+COPY --link ./models/vae/full_encoder_small_decoder.safetensors \
+  /comfyui/models/vae/full_encoder_small_decoder.safetensors
+COPY --link ./models/loras/arch_restore_flux2_klein9b_lora_v3_000002500.safetensors \
+  /comfyui/models/loras/arch_restore_flux2_klein9b_lora_v3_000002500.safetensors
+COPY --link ./models/LLM/GGUF/Qwen/Qwen3-VL-4B-Instruct-GGUF/Qwen3VL-4B-Instruct-Q8_0.gguf \
+  /comfyui/models/LLM/GGUF/Qwen/Qwen3-VL-4B-Instruct-GGUF/Qwen3VL-4B-Instruct-Q8_0.gguf
+COPY --link ./models/LLM/GGUF/Qwen/Qwen3-VL-4B-Instruct-GGUF/mmproj-Qwen3VL-4B-Instruct-F16.gguf \
+  /comfyui/models/LLM/GGUF/Qwen/Qwen3-VL-4B-Instruct-GGUF/mmproj-Qwen3VL-4B-Instruct-F16.gguf
+
+# Fail the build if a truncated or wrong local model entered the image.
+RUN test "$(stat -c %s /comfyui/models/diffusion_models/flux-2-klein-9b-fp8.safetensors)" = "9433061528" \
+ && test "$(stat -c %s /comfyui/models/text_encoders/qwen_3_8b_fp8mixed.safetensors)" = "8664848742" \
+ && test "$(stat -c %s /comfyui/models/vae/full_encoder_small_decoder.safetensors)" = "249519092" \
+ && test "$(stat -c %s /comfyui/models/loras/arch_restore_flux2_klein9b_lora_v3_000002500.safetensors)" = "165704488" \
+ && test "$(stat -c %s /comfyui/models/LLM/GGUF/Qwen/Qwen3-VL-4B-Instruct-GGUF/Qwen3VL-4B-Instruct-Q8_0.gguf)" = "4280406144" \
+ && test "$(stat -c %s /comfyui/models/LLM/GGUF/Qwen/Qwen3-VL-4B-Instruct-GGUF/mmproj-Qwen3VL-4B-Instruct-F16.gguf)" = "836180256"
+
+# Pin QwenVL and its CUDA-compatible/Python 3.12 vision-enabled llama.cpp backend.
+ARG QWENVL_COMMIT=517aed64fae294ca1a906d38e7bcf43ee54afa21
+ARG QWENVL_LLAMA_CPP_VERSION=0.3.49
+ARG QWENVL_LLAMA_CPP_WHEEL_URL=https://github.com/JamePeng/llama-cpp-python/releases/download/v0.3.49-cu128-linux-20260831/llama_cpp_python-0.3.49%2Bcu128-cp312-cp312-linux_x86_64.whl
+ARG QWENVL_LLAMA_CPP_WHEEL_SHA256=17e8bfa1bf4f2f9988cdb68fc6d878719427365ff838f95f5c33c682c1b17fed
+RUN set -eux; \
+    rm -rf /comfyui/custom_nodes/ComfyUI-QwenVL; \
+    mkdir -p /comfyui/custom_nodes/ComfyUI-QwenVL; \
+    curl -fL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 30 \
+      "https://github.com/1038lab/ComfyUI-QwenVL/archive/${QWENVL_COMMIT}.tar.gz" \
+      -o /tmp/comfyui-qwenvl.tar.gz; \
+    tar -xzf /tmp/comfyui-qwenvl.tar.gz -C /comfyui/custom_nodes/ComfyUI-QwenVL --strip-components=1; \
+    rm -f /tmp/comfyui-qwenvl.tar.gz; \
+    /opt/venv/bin/python -m pip install --no-cache-dir \
+      -r /comfyui/custom_nodes/ComfyUI-QwenVL/requirements.txt diskcache; \
+    wheel="/tmp/$(basename "${QWENVL_LLAMA_CPP_WHEEL_URL}" | sed 's/%2[Bb]/+/g')"; \
+    curl -fL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 30 \
+      "${QWENVL_LLAMA_CPP_WHEEL_URL}" -o "${wheel}"; \
+    echo "${QWENVL_LLAMA_CPP_WHEEL_SHA256}  ${wheel}" | sha256sum -c -; \
+    /opt/venv/bin/python -m pip install --no-cache-dir --no-deps "${wheel}"; \
+    rm -f "${wheel}"; \
+    /opt/venv/bin/python -c "import importlib.metadata as m; assert m.version('llama-cpp-python') == '${QWENVL_LLAMA_CPP_VERSION}'; from llama_cpp.llama_chat_format import Qwen3VLChatHandler, Qwen25VLChatHandler; print('QwenVL CUDA wheel installed:', m.version('llama-cpp-python'), Qwen3VLChatHandler.__name__, Qwen25VLChatHandler.__name__)"
 
 
 # --- NEW: enhance image variant ---

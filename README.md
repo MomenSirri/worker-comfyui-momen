@@ -14,6 +14,11 @@ This project allows you to run ComfyUI workflows as a serverless API endpoint on
 
 For the `general-enhancement` image, see the dedicated [General Enhancement build and setup guide](README-General-Enhancement.md), including the audited v1.19 workflow, model/node inventory, GPU compatibility, and API test instructions.
 
+Additional independent local builds from `D:\worker-comfyui` and
+`D:\worker-comfyui-LTX-2.5` are available through
+`scripts/build-extra.ps1 -List`. See the [extra build options](docs/extra-builds.md)
+for ComfyUI-based generic, LTX INT8/BF16, CQ enhancement, and 4K recipes.
+
 ## Table of Contents
 
 - [Quickstart](#quickstart)

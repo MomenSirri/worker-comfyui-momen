@@ -59,7 +59,7 @@ variable "ENHANCE_CORE_IMAGE" {
 }
 
 group "default" {
-  targets = ["base", "sdxl", "sd3", "flux1-schnell", "flux1-dev", "flux1-dev-fp8", "z-image-turbo", "flux2-klein", "refrence_gen_sdxl_flux2_klein", "base-cuda12-8-1", "flux2-klein-cuda12-8-1", "refrence_gen_sdxl_flux2_klein-cuda12-8-1", "seedvr", "seedvr-cuda12-8-1", "enhance-core", "enhance"]
+  targets = ["base", "sdxl", "sd3", "flux1-schnell", "flux1-dev", "flux1-dev-fp8", "z-image-turbo", "flux2-klein", "refrence_gen_sdxl_flux2_klein", "base-cuda12-8-1", "flux2-klein-cuda12-8-1", "refrence_gen_sdxl_flux2_klein-cuda12-8-1", "seedvr", "seedvr-cuda12-8-1", "seedvr-runpod-cuda12-8-1", "seedvr-cuda13-0-2", "enhance-core", "enhance"]
 }
 
 target "base" {
@@ -290,11 +290,11 @@ target "seedvr" {
     ENABLE_PYTORCH_UPGRADE = "${ENABLE_PYTORCH_UPGRADE}"
     PYTORCH_INDEX_URL = "${PYTORCH_INDEX_URL}"
     MODEL_TYPE = "seedvr"
-    HUGGINGFACE_ACCESS_TOKEN = "${HUGGINGFACE_ACCESS_TOKEN}"
 
     NUNCHAKU_REPO = "nunchaku-ai/nunchaku"
     NUNCHAKU_TAG  = "v1.0.2"
   }
+  secret = ["id=huggingface_access_token,env=HUGGINGFACE_ACCESS_TOKEN"]
   tags = ["${DOCKERHUB_REPO}/${DOCKERHUB_IMG}:${RELEASE_VERSION}-seedvr"]
   inherits = ["base"]
 }
@@ -312,9 +312,9 @@ target "seedvr-cuda12-8-1" {
     ENABLE_PYTORCH_UPGRADE = "true"
     PYTORCH_INDEX_URL = "https://download.pytorch.org/whl/cu128"
     MODEL_TYPE = "seedvr"
-    HUGGINGFACE_ACCESS_TOKEN = "${HUGGINGFACE_ACCESS_TOKEN}"
 
   }
+  secret = ["id=huggingface_access_token,env=HUGGINGFACE_ACCESS_TOKEN"]
   tags = ["${DOCKERHUB_REPO}/seedvr:v01"]
   inherits = ["base"]
 }
@@ -339,6 +339,58 @@ target "enhance" {
 
   }
   tags = ["${DOCKERHUB_REPO}/general-enhancement:${RELEASE_VERSION}"]
+  inherits = ["base"]
+}
+
+target "seedvr-cuda13-0-2" {
+  context = "."
+  dockerfile = "Dockerfile"
+  target = "final-seedvr-qwenvl"
+  platforms = ["linux/amd64"]
+  args = {
+    BASE_IMAGE = "nvidia/cuda:13.0.2-cudnn-runtime-ubuntu24.04"
+    COMFYUI_VERSION = "${COMFYUI_VERSION}"
+    CUDA_VERSION_FOR_COMFY = ""
+    ENABLE_PYTORCH_UPGRADE = "true"
+    PYTORCH_INDEX_URL = "https://download.pytorch.org/whl/cu130"
+    PYTORCH_VERSION = "2.10.0"
+    TORCHVISION_VERSION = "0.25.0"
+    TORCHAUDIO_VERSION = "2.10.0"
+    MODEL_TYPE = "seedvr"
+    NUNCHAKU_WHEEL_URL = "https://github.com/nunchaku-ai/nunchaku/releases/download/v1.2.1/nunchaku-1.2.1+cu13.0torch2.10-cp312-cp312-linux_x86_64.whl"
+    QWENVL_COMMIT = "517aed64fae294ca1a906d38e7bcf43ee54afa21"
+    QWENVL_LLAMA_CPP_VERSION = "0.3.38"
+    QWENVL_LLAMA_CPP_WHEEL_URL = "https://github.com/JamePeng/llama-cpp-python/releases/download/v0.3.38-cu130-Basic-linux-20260504/llama_cpp_python-0.3.38%2Bcu130.basic-cp312-cp312-linux_x86_64.whl"
+    QWENVL_LLAMA_CPP_WHEEL_SHA256 = "e838b783fc8b4b8090e7e030a42e5c53af1801ea538ec09bf3b7dc6ea2d0c784"
+  }
+  secret = ["id=huggingface_access_token,env=HUGGINGFACE_ACCESS_TOKEN"]
+  tags = ["${DOCKERHUB_REPO}/seedvr:v05"]
+  inherits = ["base"]
+}
+
+target "seedvr-runpod-cuda12-8-1" {
+  context = "."
+  dockerfile = "Dockerfile"
+  target = "final-seedvr-qwenvl"
+  platforms = ["linux/amd64"]
+  args = {
+    BASE_IMAGE = "nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04"
+    COMFYUI_VERSION = "${COMFYUI_VERSION}"
+    CUDA_VERSION_FOR_COMFY = ""
+    ENABLE_PYTORCH_UPGRADE = "true"
+    PYTORCH_INDEX_URL = "https://download.pytorch.org/whl/cu128"
+    PYTORCH_VERSION = "2.10.0"
+    TORCHVISION_VERSION = "0.25.0"
+    TORCHAUDIO_VERSION = "2.10.0"
+    MODEL_TYPE = "seedvr"
+    NUNCHAKU_WHEEL_URL = "https://github.com/nunchaku-ai/nunchaku/releases/download/v1.2.1/nunchaku-1.2.1+cu12.8torch2.10-cp312-cp312-linux_x86_64.whl"
+    QWENVL_COMMIT = "517aed64fae294ca1a906d38e7bcf43ee54afa21"
+    QWENVL_LLAMA_CPP_VERSION = "0.3.49"
+    QWENVL_LLAMA_CPP_WHEEL_URL = "https://github.com/JamePeng/llama-cpp-python/releases/download/v0.3.49-cu128-linux-20260831/llama_cpp_python-0.3.49%2Bcu128-cp312-cp312-linux_x86_64.whl"
+    QWENVL_LLAMA_CPP_WHEEL_SHA256 = "17e8bfa1bf4f2f9988cdb68fc6d878719427365ff838f95f5c33c682c1b17fed"
+  }
+  secret = ["id=huggingface_access_token,env=HUGGINGFACE_ACCESS_TOKEN"]
+  tags = ["${DOCKERHUB_REPO}/seedvr:v06"]
   inherits = ["base"]
 }
 
