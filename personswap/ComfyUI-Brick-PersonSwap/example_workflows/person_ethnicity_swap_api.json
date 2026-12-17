@@ -1,0 +1,342 @@
+{
+ "1": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "person_swap_example_mall.png"
+  }
+ },
+ "3": {
+  "class_type": "BrickPersonDetect",
+  "inputs": {
+   "image": [
+    "1",
+    0
+   ],
+   "model_name": "person_yolov8m-seg.pt",
+   "threshold": 0.35,
+   "detect_size": 1600
+  }
+ },
+ "4": {
+  "class_type": "BrickPersonGroupCrop",
+  "inputs": {
+   "image": [
+    "1",
+    0
+   ],
+   "segs": [
+    "3",
+    0
+   ],
+   "context_factor": 1.6,
+   "min_person_height": 48,
+   "group_people": true,
+   "group_distance": 0.15,
+   "group_distance_px": 0,
+   "max_size_ratio": 2.0,
+   "max_group_people": 4,
+   "min_crop_size": 256,
+   "target_megapixels": 1.0,
+   "max_megapixels": 2.0,
+   "max_groups": 64,
+   "exclude_groups": ""
+  }
+ },
+ "27": {
+  "class_type": "CLIPLoader",
+  "inputs": {
+   "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+   "type": "stable_diffusion",
+   "device": "default"
+  }
+ },
+ "28": {
+  "class_type": "BrickPersonAge",
+  "inputs": {
+   "groups": [
+    "4",
+    2
+   ],
+   "clip": [
+    "27",
+    0
+   ],
+   "crop_size": 448,
+   "min_height": 110
+  }
+ },
+ "5": {
+  "class_type": "BrickEthnicityPrompt",
+  "inputs": {
+   "groups": [
+    "28",
+    0
+   ],
+   "ethnicity": "Arab (Middle Eastern)",
+   "diversity_pool": "Arab (Middle Eastern), Black African, East Asian, South Asian, Caucasian (European), Latino / Hispanic",
+   "seed": 7,
+   "traditional_attire": false,
+   "extra_instructions": ""
+  }
+ },
+ "29": {
+  "class_type": "PreviewAny",
+  "inputs": {
+   "source": [
+    "28",
+    1
+   ]
+  }
+ },
+ "30": {
+  "class_type": "PreviewAny",
+  "inputs": {
+   "source": [
+    "5",
+    1
+   ]
+  }
+ },
+ "24": {
+  "class_type": "PreviewImage",
+  "inputs": {
+   "images": [
+    "4",
+    4
+   ]
+  }
+ },
+ "6": {
+  "class_type": "UNETLoader",
+  "inputs": {
+   "unet_name": "flux-2-klein-9b-fp8.safetensors",
+   "weight_dtype": "default"
+  }
+ },
+ "7": {
+  "class_type": "CLIPLoader",
+  "inputs": {
+   "clip_name": "qwen_3_8b_fp8mixed.safetensors",
+   "type": "flux2",
+   "device": "default"
+  }
+ },
+ "8": {
+  "class_type": "VAELoader",
+  "inputs": {
+   "vae_name": "flux2-vae.safetensors"
+  }
+ },
+ "9": {
+  "class_type": "CLIPTextEncode",
+  "inputs": {
+   "text": [
+    "5",
+    0
+   ],
+   "clip": [
+    "7",
+    0
+   ]
+  }
+ },
+ "10": {
+  "class_type": "ConditioningZeroOut",
+  "inputs": {
+   "conditioning": [
+    "9",
+    0
+   ]
+  }
+ },
+ "11": {
+  "class_type": "VAEEncode",
+  "inputs": {
+   "pixels": [
+    "4",
+    0
+   ],
+   "vae": [
+    "8",
+    0
+   ]
+  }
+ },
+ "12": {
+  "class_type": "ReferenceLatent",
+  "inputs": {
+   "conditioning": [
+    "9",
+    0
+   ],
+   "latent": [
+    "11",
+    0
+   ]
+  }
+ },
+ "13": {
+  "class_type": "ReferenceLatent",
+  "inputs": {
+   "conditioning": [
+    "10",
+    0
+   ],
+   "latent": [
+    "11",
+    0
+   ]
+  }
+ },
+ "14": {
+  "class_type": "GetImageSize",
+  "inputs": {
+   "image": [
+    "4",
+    0
+   ]
+  }
+ },
+ "15": {
+  "class_type": "EmptyFlux2LatentImage",
+  "inputs": {
+   "width": [
+    "14",
+    0
+   ],
+   "height": [
+    "14",
+    1
+   ],
+   "batch_size": 1
+  }
+ },
+ "16": {
+  "class_type": "Flux2Scheduler",
+  "inputs": {
+   "steps": 4,
+   "width": [
+    "14",
+    0
+   ],
+   "height": [
+    "14",
+    1
+   ]
+  }
+ },
+ "17": {
+  "class_type": "CFGGuider",
+  "inputs": {
+   "model": [
+    "6",
+    0
+   ],
+   "positive": [
+    "12",
+    0
+   ],
+   "negative": [
+    "13",
+    0
+   ],
+   "cfg": 1.0
+  }
+ },
+ "18": {
+  "class_type": "KSamplerSelect",
+  "inputs": {
+   "sampler_name": "euler"
+  }
+ },
+ "19": {
+  "class_type": "RandomNoise",
+  "inputs": {
+   "noise_seed": 20261202
+  }
+ },
+ "20": {
+  "class_type": "SamplerCustomAdvanced",
+  "inputs": {
+   "noise": [
+    "19",
+    0
+   ],
+   "guider": [
+    "17",
+    0
+   ],
+   "sampler": [
+    "18",
+    0
+   ],
+   "sigmas": [
+    "16",
+    0
+   ],
+   "latent_image": [
+    "15",
+    0
+   ]
+  }
+ },
+ "21": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "20",
+    0
+   ],
+   "vae": [
+    "8",
+    0
+   ]
+  }
+ },
+ "25": {
+  "class_type": "PreviewImage",
+  "inputs": {
+   "images": [
+    "21",
+    0
+   ]
+  }
+ },
+ "22": {
+  "class_type": "BrickPersonGroupStitch",
+  "inputs": {
+   "groups": [
+    "28",
+    0
+   ],
+   "edited": [
+    "21",
+    0
+   ],
+   "mask_grow": 4,
+   "feather": 2.0,
+   "color_correct": true,
+   "include_changes": true,
+   "change_threshold": 0.06
+  }
+ },
+ "26": {
+  "class_type": "MaskPreview",
+  "inputs": {
+   "mask": [
+    "22",
+    1
+   ]
+  }
+ },
+ "23": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "images": [
+    "22",
+    0
+   ],
+   "filename_prefix": "PersonSwap/ethnicity"
+  }
+ }
+}

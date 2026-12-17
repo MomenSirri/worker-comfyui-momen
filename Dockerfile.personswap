@@ -1,0 +1,69 @@
+# syntax=docker/dockerfile:1
+#
+# Brick Person Swap on top of the Flux2 Klein + Kandinsky image.
+#
+# Build (context is the small personswap/ folder, not the repo root):
+#   docker build -f Dockerfile.personswap \
+#     -t momensirribrick/flux2-klein9b-kandinsky-private:v06-personswap personswap
+#
+# The base already carries flux-2-klein-9b-fp8, qwen_3_8b_fp8mixed, flux2-vae
+# and scipy. This layer adds:
+#   - ComfyUI moved from 0.24.1 to c21722a1c (11 Dec 2026), the build the pack
+#     was tested on: its Age node needs Qwen3-VL text generation (clip.generate)
+#   - ultralytics 8.4.14 for the YOLO person detector
+#   - qwen3vl_8b_int8_convrot.safetensors and person_yolov8m-seg.pt
+#   - the ComfyUI-Brick-PersonSwap node pack (5 nodes)
+#
+# Model downloads come first so a pack or ComfyUI change does not re-push 9 GB.
+
+ARG BASE_IMAGE=momensirribrick/flux2-klein9b-kandinsky-private:v05-kandinsky@sha256:646829d017144857d375acd02e38cf629320736cdde7408ea789170b77e301b9
+FROM ${BASE_IMAGE}
+
+ARG COMFYUI_COMMIT=c21722a1c0b596629d055ac5f55490f42859ecdb
+ARG ULTRALYTICS_VERSION=8.4.14
+
+# --- models (SHA256 values published by Hugging Face, see MODELS.md) ---
+RUN set -eu; \
+    dst=/comfyui/models/text_encoders/qwen3vl_8b_int8_convrot.safetensors; \
+    curl -fL --retry 5 --retry-delay 10 -o "$dst" \
+      https://huggingface.co/Comfy-Org/Qwen3-VL/resolve/main/text_encoders/qwen3vl_8b_int8_convrot.safetensors; \
+    echo "8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f  $dst" | sha256sum -c -
+
+# A .pt file is a pickle and can run code when loaded: only accept the exact file.
+RUN set -eu; \
+    mkdir -p /comfyui/models/ultralytics/segm; \
+    dst=/comfyui/models/ultralytics/segm/person_yolov8m-seg.pt; \
+    curl -fL --retry 5 --retry-delay 10 -o "$dst" \
+      https://huggingface.co/Bingsu/adetailer/resolve/main/person_yolov8m-seg.pt; \
+    echo "c8ab26f517173b1fe8342d336a09f443eb61cb08dcbfc78d53fff4c2547ae81e  $dst" | sha256sum -c -
+
+# --- ComfyUI upgrade, keeping the CUDA torch stack and OpenCV already in the image ---
+RUN set -eu; \
+    /opt/venv/bin/python -m pip freeze | grep -iE '^(torch|torchvision|torchaudio|opencv-python|opencv-python-headless)==' > /tmp/keep.txt; \
+    cat /tmp/keep.txt; \
+    git -C /comfyui fetch --quiet origin "$COMFYUI_COMMIT"; \
+    git -C /comfyui checkout --quiet --detach "$COMFYUI_COMMIT"; \
+    /opt/venv/bin/python -m pip install --no-cache-dir -c /tmp/keep.txt -r /comfyui/requirements.txt; \
+    /opt/venv/bin/python -m pip install --no-cache-dir -c /tmp/keep.txt "ultralytics==${ULTRALYTICS_VERSION}"; \
+    /opt/venv/bin/python -m pip freeze | grep -iE '^(torch|torchvision|torchaudio)==' > /tmp/after.txt; \
+    grep -iE '^(torch|torchvision|torchaudio)==' /tmp/keep.txt | diff - /tmp/after.txt; \
+    rm /tmp/keep.txt /tmp/after.txt; \
+    /opt/venv/bin/python -c 'import ultralytics, scipy; print("ultralytics", ultralytics.__version__, "scipy", scipy.__version__)'
+
+# No usage reporting or online checks from ultralytics inside the worker.
+ENV YOLO_OFFLINE=1
+RUN /opt/venv/bin/yolo settings sync=False > /dev/null
+
+# --- the node pack ---
+COPY ComfyUI-Brick-PersonSwap /comfyui/custom_nodes/ComfyUI-Brick-PersonSwap
+
+# --- v06.1: start ComfyUI without dynamic VRAM ---
+# With ComfyUI 0.48's dynamic VRAM, a LoRA applied by one job (Klein Edit's
+# bvfinish) stays in the shared Klein weights, even for a job that loads its
+# own UNETLoader copy: the next Person Swap then turns kids around and changes
+# their gender. Tested 2026-12-17: with the flag, Person Swap after Klein Edit
+# matches the reference, and Klein Edit + Kandinsky Upscale still run.
+# Cost: the first Klein job on a new worker loads in ~67 s instead of ~22 s.
+RUN set -eu; \
+    sed -i 's|--log-stdout &|--log-stdout --disable-dynamic-vram \&|' /start.sh; \
+    test "$(grep -c -- '--disable-dynamic-vram' /start.sh)" = 2
