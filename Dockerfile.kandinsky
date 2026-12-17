@@ -1,0 +1,45 @@
+# syntax=docker/dockerfile:1
+ARG KLEIN_BASE_IMAGE=momensirribrick/flux2-klein9b:v05@sha256:49ef7e8e64037d665235176714fadfaaafd2c29bd39e470b7b614fe92dfb45a7
+FROM ${KLEIN_BASE_IMAGE} AS public-kandinsky
+
+ARG KANDINSKY_NODE_REVISION=908daa1a26cf942b1ecb06a0b02cab5776e39bb6
+ARG KANDINSKY_MODEL_REVISION=44f95143faaac940723baba66e82ad01e8f0cba7
+
+RUN set -eu; \
+    node_dir=/comfyui/custom_nodes/kandinsky-imagesr; \
+    git init "$node_dir"; \
+    git -C "$node_dir" fetch --depth 1 https://github.com/kandinskylab/kandinsky-image-sr.git "$KANDINSKY_NODE_REVISION"; \
+    git -C "$node_dir" checkout --detach FETCH_HEAD; \
+    /opt/venv/bin/python -c 'import torch; print("torch==" + torch.__version__)' > /tmp/kandinsky-torch-constraint.txt; \
+    /opt/venv/bin/python -m pip install --no-cache-dir -c /tmp/kandinsky-torch-constraint.txt "$node_dir"; \
+    rm /tmp/kandinsky-torch-constraint.txt; \
+    /opt/venv/bin/python -c 'from kandinsky_image_sr import KandinskyImageSRPipeline'; \
+    mkdir -p "$node_dir/example_workflows"; \
+    sed 's@kandinskylab/Kandinsky-ImageSR-2.0@/comfyui/models/kandinsky/imagesr-2.0-bf16@g' \
+      "$node_dir/comfyui/example_workflows/Kandinsky ImageSR 2.0.json" \
+      > "$node_dir/example_workflows/Kandinsky ImageSR 2.0.json"; \
+    rm -rf "$node_dir/.git"
+
+RUN --mount=type=cache,target=/root/.cache/huggingface \
+    set -eu; \
+    model_dir=/comfyui/models/kandinsky/imagesr-2.0-bf16; \
+    /opt/venv/bin/hf download kandinskylab/Kandinsky-ImageSR-2.0 \
+      --revision "$KANDINSKY_MODEL_REVISION" \
+      --include model_index.json --include 'transformer/*' --include 'vae/*' \
+      --local-dir "$model_dir"; \
+    test -s "$model_dir/model_index.json"; \
+    test -s "$model_dir/transformer/diffusion_pytorch_model.safetensors"; \
+    test -s "$model_dir/vae/diffusion_pytorch_model.safetensors"; \
+    rm -rf "$model_dir/.cache"
+
+FROM public-kandinsky AS private-kandinsky
+
+RUN --mount=type=secret,id=hf_token,required=true \
+    set -eu; \
+    test -s /run/secrets/hf_token; \
+    lora_name=bvcine_v9_step4500.safetensors; \
+    HF_TOKEN="$(cat /run/secrets/hf_token)" /opt/venv/bin/hf download \
+      momensirri/bvcine-klein9b "$lora_name" --local-dir /tmp/bvcine; \
+    test -s "/tmp/bvcine/$lora_name"; \
+    install -m 0644 "/tmp/bvcine/$lora_name" "/comfyui/models/loras/$lora_name"; \
+    rm -rf /tmp/bvcine

@@ -1,0 +1,3 @@
+services:
+  comfyui-worker:
+    image: flux2-klein9b:kandinsky-bvcine-local
